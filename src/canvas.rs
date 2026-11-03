@@ -89,6 +89,11 @@ impl Canvas {
         }
     }
 
+    pub fn fill(&mut self, c: Rgb) {
+        self.px.fill(c);
+        self.clip_y = f32::MAX;
+    }
+
     pub fn blit(&self, buf: &mut Buffer, area: Rect) {
         for cy in 0..area.height.min((self.h / 2) as u16) {
             for cx in 0..area.width.min(self.w as u16) {

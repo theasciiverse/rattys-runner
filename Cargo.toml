@@ -1,6 +1,6 @@
 [package]
 name = "rattys-runner"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "Ratty's Runner: the Xfce mouse runs a curving, hilly road in the terminal. Rust + Ratatui"

@@ -1,6 +1,7 @@
 # Ratty's Runner
 
-The Xfce mouse runs a curving, hilly road in your terminal: over the
+The Xfce mouse runs a curving, hilly road in your terminal, drawn in
+clean lines on black or painted in colour (V switches): over the
 meadow path, along the kitchen counter, down the night lane and into the
 moonlit drain. Three lanes, and the road only gets faster.
 
@@ -14,9 +15,10 @@ moonlit drain. Three lanes, and the road only gets faster.
 
 - **Left / Right** (A D): change lane
 - **Up / Space** (W): jump; **Down** (S): slide
-- **P** pause, **M** sound, **R** run again, **Q** or **Esc** quit
+- **P** pause, **M** sound, **V** the look, **R** run again, **Q** or **Esc** quit
 
-`--demo` lets the computer run; `--mute` starts with the sound off.
+`--demo` lets the computer run; `--mute` starts with the sound off;
+`--painted` starts in the painted look.
 
 ```bash
 cargo run --release
@@ -30,5 +32,6 @@ RUST_LOG=rattys_runner=debug cargo run --release 2>rattys-runner.log
   sliding and lives. Notice in `LICENSE-ratty-runner`.
 - The mouse is the Xfce mouse, the Xfce project's mascot (its logo is
   LGPL, by the Xfce Team), drawn here in half blocks.
+- The line look follows the original's clean lines on black.
 - The road is drawn the old arcade way, as in Jake Gordon's write-ups.
 - MIT (`LICENSE`).

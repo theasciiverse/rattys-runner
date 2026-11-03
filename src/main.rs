@@ -1,6 +1,7 @@
 mod audio;
 mod canvas;
 mod game;
+mod lines;
 mod rng;
 mod track;
 mod view;
@@ -30,13 +31,15 @@ low things and the holes, slide under the high ones, take the cheese.
   Left / Right (A D)   change lane
   Up / Space (W)       jump
   Down (S)             slide
-  P pause   M sound   R run again   Q or Esc quit
+  P pause   M sound   V the look (lines or painted)   R run again
+  Q or Esc quit
 
   --mute     start with the sound off
   --seed N   fixed random seed (the road and what is on it)
   --demo     the computer runs
   --from N   start in stretch N (0 meadow, 1 kitchen, 2 night, 3 drain)
   --fps N    frames a second (default 30)
+  --painted  start in the painted look (sky, grass and scenery in colour)
 
 Logging: RUST_LOG=rattys_runner=debug rattys-runner 2>rattys-runner.log
 ";
@@ -77,7 +80,8 @@ fn main() -> io::Result<()> {
     log::info!("terminal {}x{} kitty_keyboard {kitty}", size.width, size.height);
     // frames a second (lower makes smaller recordings)
     let fps: f32 = after("--fps").and_then(|v| v.parse().ok()).unwrap_or(30.0f32).clamp(5.0, 60.0);
-    let result = run(&mut terminal, &mut game, Duration::from_secs_f32(1.0 / fps));
+    let look = if has("--painted") { view::Look::Painted } else { view::Look::Lines };
+    let result = run(&mut terminal, &mut game, Duration::from_secs_f32(1.0 / fps), look);
     if kitty {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
@@ -85,9 +89,11 @@ fn main() -> io::Result<()> {
     result
 }
 
-fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, frame: Duration) -> io::Result<()> {
+fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, frame: Duration, look: view::Look) -> io::Result<()> {
     let mut view = view::View::new();
+    view.look = look;
     let mut canvas = Canvas::new(1, 2);
+    let mut dots = lines::Dots::new(1, 1);
     let mut last = Instant::now();
     let mut snapshot = Instant::now();
     loop {
@@ -100,9 +106,18 @@ fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, frame: Duration
             let (w, h) = (area.width as usize, area.height as usize * 2);
             if canvas.w != w || canvas.h != h {
                 canvas = Canvas::new(w.max(1), h.max(2));
+                dots = lines::Dots::new(w.max(1), area.height.max(1) as usize);
             }
-            view.draw(&mut canvas, game, dt);
-            canvas.blit(f.buffer_mut(), area);
+            match view.look {
+                view::Look::Lines => {
+                    view.draw_lines(&mut dots, &mut canvas, game, dt);
+                    dots.blit(f.buffer_mut(), area, &canvas);
+                }
+                view::Look::Painted => {
+                    view.draw(&mut canvas, game, dt);
+                    canvas.blit(f.buffer_mut(), area);
+                }
+            }
             hud(game, area, f.buffer_mut());
         })?;
         let deadline = now + frame;
@@ -110,11 +125,19 @@ fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, frame: Duration
             if !event::poll(left)? {
                 break;
             }
-            if let Event::Key(k) = event::read()?
-                && key(game, k)
-            {
-                log::info!("quit");
-                return Ok(());
+            if let Event::Key(k) = event::read()? {
+                if k.kind != KeyEventKind::Release && matches!(k.code, KeyCode::Char('v' | 'V')) {
+                    view.look = match view.look {
+                        view::Look::Lines => view::Look::Painted,
+                        view::Look::Painted => view::Look::Lines,
+                    };
+                    log::info!("look {:?}", view.look);
+                    continue;
+                }
+                if key(game, k) {
+                    log::info!("quit");
+                    return Ok(());
+                }
             }
         }
         if snapshot.elapsed() >= SNAPSHOT_EVERY {
@@ -173,28 +196,78 @@ fn centre(buf: &mut Buffer, area: Rect, y: u16, s: &str, style: Style) {
     }
 }
 
+/// A row of "label value" pairs, centred: labels bold, values coloured.
+fn pairs(buf: &mut Buffer, area: Rect, y: u16, items: &[(&str, String, Color)]) {
+    let text_len: usize = items.iter().map(|(l, v, _)| l.chars().count() + 1 + v.chars().count() + 3).sum::<usize>().saturating_sub(3);
+    if y >= area.y + area.height || text_len as u16 > area.width {
+        return;
+    }
+    let mut x = area.x + (area.width - text_len as u16) / 2;
+    for (i, (label, value, colour)) in items.iter().enumerate() {
+        if i > 0 {
+            x += 3;
+        }
+        buf.set_string(x, y, label, Style::default().fg(WHITE).add_modifier(Modifier::BOLD));
+        x += label.chars().count() as u16 + 1;
+        buf.set_string(x, y, value, Style::default().fg(*colour));
+        x += value.chars().count() as u16;
+    }
+}
+
+fn rule(buf: &mut Buffer, area: Rect, y: u16) {
+    if y < area.y + area.height {
+        buf.set_string(area.x, y, "─".repeat(area.width as usize), Style::default().fg(Color::Rgb(70, 76, 86)));
+    }
+}
+
 fn hud(g: &Game, area: Rect, buf: &mut Buffer) {
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let shadow = |s: Style| s.bg(Color::Rgb(0, 0, 0));
+    let dim = Color::Rgb(120, 128, 140);
+    let bar = Style::default().bg(Color::Rgb(lines::BG[0], lines::BG[1], lines::BG[2]));
+    // the bars: what is going on above, the keys below, as in the original;
+    // cleared, so nothing of the road shows through them
+    for y in [area.y, area.y + 1, area.y + area.height.saturating_sub(3), area.y + area.height.saturating_sub(2), area.y + area.height.saturating_sub(1)] {
+        for x in area.x..area.x + area.width {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.reset();
+                cell.set_style(bar);
+            }
+        }
+    }
+    let hearts: String = (0..LIVES).map(|i| if i < g.lives { '♥' } else { '·' }).collect();
+    let speed = format!("{:.1}x", g.speed / 2600.0);
+    pairs(buf, area, area.y, &[
+        ("score", g.score().to_string(), Color::Rgb(80, 220, 140)),
+        ("distance", format!("{}m", g.metres()), Color::Rgb(90, 190, 230)),
+        ("speed", speed, Color::Rgb(214, 92, 230)),
+        ("cheese", g.cheese.to_string(), Color::Rgb(250, 210, 60)),
+        ("lives", hearts, Color::Rgb(232, 70, 70)),
+        ("best", g.best.to_string(), dim),
+    ]);
+    rule(buf, area, area.y + 1);
+    rule(buf, area, area.y + area.height.saturating_sub(3));
+    pairs(buf, area, area.y + area.height.saturating_sub(2), &[
+        ("left/right", "lane".into(), dim),
+        ("up/space", "jump".into(), dim),
+        ("down", "slide".into(), dim),
+        ("p", "pause".into(), dim),
+        ("m", "sound".into(), dim),
+        ("v", "look".into(), dim),
+        ("q", "quit".into(), dim),
+    ]);
     match g.phase {
         Phase::Title => {
             let y = area.y + area.height / 5;
             centre(buf, area, y, " RATTY'S RUNNER ", shadow(bold.fg(AMBER)));
             centre(buf, area, y + 2, " Jump the low, slide under the high, take the cheese ", shadow(Style::default().fg(WHITE)));
-            centre(buf, area, y + 3, " Left Right lanes   Up jump   Down slide ", shadow(Style::default().fg(WHITE)));
-            if g.best > 0 {
-                centre(buf, area, y + 5, &format!(" best {} ", g.best), shadow(Style::default().fg(AMBER)));
-            }
             if (g.time * 2.0) as i32 % 2 == 0 {
-                centre(buf, area, y + 7, " Space to run ", shadow(bold.fg(WHITE)));
+                centre(buf, area, y + 4, " Space to run ", shadow(bold.fg(WHITE)));
             }
         }
         _ => {
-            let hearts: String = (0..LIVES).map(|i| if i < g.lives { '♥' } else { '·' }).collect();
-            let line = format!(" {hearts}  cheese {}  {} m  best {} ", g.cheese, g.metres(), g.best);
-            buf.set_string(area.x + 1, area.y, &line, shadow(bold.fg(WHITE)));
             if g.phase == Phase::Running && g.time - g.stretch_since < 2.5 {
-                centre(buf, area, area.y + 2, &format!(" {} ", STRETCHES[g.stretch].name), shadow(bold.fg(AMBER)));
+                centre(buf, area, area.y + 3, &format!(" {} ", STRETCHES[g.stretch].name), shadow(bold.fg(AMBER)));
             }
             if g.phase == Phase::Paused {
                 centre(buf, area, area.y + area.height / 3, " PAUSED  P to go on ", shadow(bold.fg(AMBER)));
