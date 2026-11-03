@@ -17,7 +17,6 @@ use std::io;
 use std::time::{Duration, Instant, SystemTime};
 use track::STRETCHES;
 
-const FRAME: Duration = Duration::from_millis(33);
 const SNAPSHOT_EVERY: Duration = Duration::from_millis(500);
 const AMBER: Color = Color::Rgb(255, 176, 0);
 const WHITE: Color = Color::Rgb(245, 245, 245);
@@ -37,6 +36,7 @@ low things and the holes, slide under the high ones, take the cheese.
   --seed N   fixed random seed (the road and what is on it)
   --demo     the computer runs
   --from N   start in stretch N (0 meadow, 1 kitchen, 2 night, 3 drain)
+  --fps N    frames a second (default 30)
 
 Logging: RUST_LOG=rattys_runner=debug rattys-runner 2>rattys-runner.log
 ";
@@ -75,7 +75,9 @@ fn main() -> io::Result<()> {
     }
     let size = terminal.size()?;
     log::info!("terminal {}x{} kitty_keyboard {kitty}", size.width, size.height);
-    let result = run(&mut terminal, &mut game);
+    // frames a second (lower makes smaller recordings)
+    let fps: f32 = after("--fps").and_then(|v| v.parse().ok()).unwrap_or(30.0f32).clamp(5.0, 60.0);
+    let result = run(&mut terminal, &mut game, Duration::from_secs_f32(1.0 / fps));
     if kitty {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
@@ -83,7 +85,7 @@ fn main() -> io::Result<()> {
     result
 }
 
-fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game) -> io::Result<()> {
+fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, frame: Duration) -> io::Result<()> {
     let mut view = view::View::new();
     let mut canvas = Canvas::new(1, 2);
     let mut last = Instant::now();
@@ -103,7 +105,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game) -> io::Result<(
             canvas.blit(f.buffer_mut(), area);
             hud(game, area, f.buffer_mut());
         })?;
-        let deadline = now + FRAME;
+        let deadline = now + frame;
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             if !event::poll(left)? {
                 break;

@@ -38,6 +38,17 @@ Ratty's Cube.
   three hits end a run, the autopilot gets past 1,500 m, every stretch
   draws.
 
+## Release
+
+- Tags `vX.Y.Z`; `.github/workflows/release.yml` copied from Ratty's
+  Cube's (glibc Linux needing libasound2, macOS, Windows; archives carry
+  README.md, LICENSE, LICENSE-ratty-runner).
+- Preview `asciiverse/rattys-runner.cast` by `asciiverse/record-preview.sh`:
+  the autopilot from the meadow into the kitchen, 40 s at 15 frames a
+  second (`--fps`; every cell changes every frame, 30 fps made 20 MB, this
+  is 8.6 MB); still at 8 s. Copy it to `hub/site/casts/` after
+  re-recording.
+
 ## Next
 
 - Pickups (a shield, a cheese magnet), forks in the road
