@@ -82,25 +82,29 @@ impl Dots {
         }
     }
 
-    /// Clears every dot inside the ellipse (for drawing one part in front
-    /// of another).
-    pub fn erase_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32) {
+    /// The dots as an image, a pixel per dot (for looking at a drawing).
+    #[cfg(test)]
+    pub fn ppm(&self) -> Vec<u8> {
         const BIT: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
-        for y in (cy - ry).floor() as i32..=(cy + ry).ceil() as i32 {
-            for x in (cx - rx).floor() as i32..=(cx + rx).ceil() as i32 {
-                let (u, v) = ((x as f32 - cx) / rx.max(0.5), (y as f32 - cy) / ry.max(0.5));
-                if u * u + v * v < 0.92 && x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
-                    let i = y as usize / 4 * self.cw + x as usize / 2;
-                    self.bits[i] &= !BIT[x as usize % 2][y as usize % 4];
-                }
+        let mut out = format!("P6 {} {} 255\n", self.w, self.h).into_bytes();
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let i = y / 4 * self.cw + x / 2;
+                let on = self.bits[i] & BIT[x % 2][y % 4] != 0;
+                out.extend_from_slice(&if on { self.col[i] } else { BG });
             }
         }
+        out
     }
 
-    /// An outlined ellipse with everything behind it cleared.
-    pub fn solid_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, c: Rgb) {
-        self.erase_ellipse(cx, cy, rx, ry);
-        self.ellipse(cx, cy, rx, ry, c, false);
+    /// Clears one dot.
+    pub fn undot(&mut self, x: i32, y: i32) {
+        if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
+            return;
+        }
+        const BIT: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+        let i = y as usize / 4 * self.cw + x as usize / 2;
+        self.bits[i] &= !BIT[x as usize % 2][y as usize % 4];
     }
 
     pub fn ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, c: Rgb, dashed: bool) {
@@ -146,4 +150,84 @@ impl Dots {
 /// A colour faded toward the background with distance (0 near, 1 gone).
 pub fn fade(c: Rgb, k: f32) -> Rgb {
     mix(c, BG, k)
+}
+
+/// A figure built up from filled shapes in dot space, drawn as one
+/// silhouette: its outer edge as a single line, the inside a faint dot
+/// texture that hides whatever is behind it.
+pub struct Mask {
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    m: Vec<bool>,
+}
+
+impl Mask {
+    pub fn new(x0: f32, y0: f32, x1: f32, y1: f32) -> Mask {
+        let (x0, y0) = (x0.floor() as i32 - 1, y0.floor() as i32 - 1);
+        let (w, h) = ((x1.ceil() as i32 + 2 - x0).max(1), (y1.ceil() as i32 + 2 - y0).max(1));
+        Mask { x0, y0, w, h, m: vec![false; (w * h) as usize] }
+    }
+
+    fn at(&self, x: i32, y: i32) -> bool {
+        let (u, v) = (x - self.x0, y - self.y0);
+        u >= 0 && v >= 0 && u < self.w && v < self.h && self.m[(v * self.w + u) as usize]
+    }
+
+    fn set(&mut self, x: i32, y: i32) {
+        let (u, v) = (x - self.x0, y - self.y0);
+        if u >= 0 && v >= 0 && u < self.w && v < self.h {
+            self.m[(v * self.w + u) as usize] = true;
+        }
+    }
+
+    /// A filled ellipse, turned by `tilt` radians.
+    pub fn ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, tilt: f32) {
+        let (s, c) = tilt.sin_cos();
+        let r = rx.max(ry);
+        for y in (cy - r).floor() as i32..=(cy + r).ceil() as i32 {
+            for x in (cx - r).floor() as i32..=(cx + r).ceil() as i32 {
+                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                let (u, v) = ((dx * c + dy * s) / rx.max(0.5), (-dx * s + dy * c) / ry.max(0.5));
+                if u * u + v * v <= 1.0 {
+                    self.set(x, y);
+                }
+            }
+        }
+    }
+
+    /// A thick stroke through `pts`, `width` dots across, thinning to 1.
+    pub fn stroke(&mut self, pts: &[(f32, f32)], width: f32) {
+        for (i, w) in pts.windows(2).enumerate() {
+            let k = 1.0 - i as f32 / pts.len() as f32;
+            let r = (width * k / 2.0).max(0.5);
+            let n = ((w[1].0 - w[0].0).abs().max((w[1].1 - w[0].1).abs()).ceil() as i32).max(1);
+            for j in 0..=n {
+                let t = j as f32 / n as f32;
+                let (x, y) = (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
+                self.ellipse(x, y, r, r, 0.0);
+            }
+        }
+    }
+
+    /// Onto `d`: everything under the figure cleared, its edge in `edge`,
+    /// a faint texture inside in `fill`.
+    pub fn draw(&self, d: &mut Dots, edge: Rgb, fill: Rgb) {
+        for v in 0..self.h {
+            for u in 0..self.w {
+                if !self.m[(v * self.w + u) as usize] {
+                    continue;
+                }
+                let (x, y) = (self.x0 + u, self.y0 + v);
+                d.undot(x, y);
+                let outside = !self.at(x - 1, y) || !self.at(x + 1, y) || !self.at(x, y - 1) || !self.at(x, y + 1);
+                if outside {
+                    d.dot(x, y, edge);
+                } else if (x + 3 * y) % 7 == 0 {
+                    d.dot(x, y, fill);
+                }
+            }
+        }
+    }
 }

@@ -38,8 +38,13 @@ Ratty's Cube.
   near-black with a dim field of dots, tinted per stretch and fading with
   distance; obstacles as crisp shapes in the original's colours (red
   hatched blocks to jump, magenta gates to slide under, blue dashed holes,
-  yellow cheese wedges); quiet roadside outlines; the mouse as line art,
-  each part hiding what is behind it (`line_mouse`). **Painted**
+  yellow cheese wedges); quiet roadside outlines; the mouse as one
+  silhouette (0.2.1, David: the first line-art mouse "looks like a
+  hieroglyph"): body, head, ears, feet and tail built up in a dot mask
+  (`lines::Mask`) and drawn by their outer edge with a faint texture
+  inside, then the inner ear curves and the white eye with its brow
+  (`line_mouse`; `MOUSE_PPM=out.ppm cargo test --release mouse_picture --
+  --ignored` draws its poses to an image). **Painted**
   (`--painted`, or V): the filled look of 0.1.0. Both under bars in the
   original's style: label and value pairs above, the keys below, thin
   rules between.

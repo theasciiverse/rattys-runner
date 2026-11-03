@@ -8,7 +8,7 @@
 //! and drop it.
 
 use crate::canvas::{Canvas, Rgb, mix, shade};
-use crate::lines::{Dots, SEE_THROUGH, fade};
+use crate::lines::{Dots, Mask, SEE_THROUGH, fade};
 use crate::game::{Game, Motion, Phase};
 use crate::track::{ItemKind, LANES, ROAD_W, SEG_LEN, STRETCHES, Scenery, Stretch};
 
@@ -298,57 +298,80 @@ impl View {
     }
 }
 
-/// The Xfce mouse as line art: from behind and a little to its right, a
-/// light outline on black, each part hiding what is behind it: the long
-/// tail, the feet, the round body, the two big ears, the head, and the
-/// eye with its worried brow and the whiskers at the side.
+/// The Xfce mouse in the line look: from behind and a little to its right,
+/// one silhouette (body, head, two big ears, feet and a long tail built up
+/// as a single shape and drawn by its outer edge, a faint texture inside),
+/// then the few details that make it the Xfce mouse: the inner curve of
+/// each ear, and the white eye with its worried brow at the side of the
+/// head.
 fn line_mouse(d: &mut Dots, cx: f32, by: f32, size: f32, phase: f32, motion: Motion, lift: f32) {
-    let ink: Rgb = [214, 216, 230];
-    let soft: Rgb = [150, 152, 170];
+    let edge: Rgb = [222, 224, 236];
+    let fill: Rgb = [74, 76, 92];
     let (squash, stretch) = match motion {
-        Motion::Slide(_) => (0.55, 1.2),
-        Motion::Jump(_) => (1.12, 0.92),
+        Motion::Slide(_) => (0.6, 1.18),
+        Motion::Jump(_) => (1.1, 0.94),
         Motion::Run => (1.0, 1.0),
     };
-    let bob = if matches!(motion, Motion::Run) { (phase * 2.0).sin().abs() * size * 0.06 } else { 0.0 };
+    let bob = if matches!(motion, Motion::Run) { (phase * 2.0).sin().abs() * size * 0.05 } else { 0.0 };
     let y0 = by - lift * size * 0.7 - bob;
-    // the shadow on the road, a dashed oval
-    d.ellipse(cx, by, size * 0.5 * (1.0 - lift * 0.4), size * 0.07, [70, 74, 84], true);
-    // the tail, out to the left and up, swishing
-    let mut last: Option<(f32, f32)> = None;
-    for i in 0..=24 {
-        let t = i as f32 / 24.0;
-        let tx = cx - size * 0.2 - t * size * 1.1;
-        let ty = y0 - size * 0.2 - t * size * 0.55 * squash + (t * 7.0 + phase * 3.0).sin() * size * 0.09 * t;
-        if let Some((lx, ly)) = last {
-            d.line(lx, ly, tx, ty, soft);
-        }
-        last = Some((tx, ty));
-    }
+    let s = size;
+    // the shadow on the road
+    d.ellipse(cx, by, s * 0.46 * (1.0 - lift * 0.4), s * 0.06, [70, 74, 84], true);
+
+    let mut m = Mask::new(cx - s * 1.5, y0 - s * 1.6, cx + s * 0.8, y0 + s * 0.1);
+    // the tail, out to the left and curling up, swishing
+    let tail: Vec<(f32, f32)> = (0..=16)
+        .map(|i| {
+            let t = i as f32 / 16.0;
+            let x = cx - s * 0.25 - t * s * 1.05;
+            let y = y0 - s * 0.12 - t * t * s * 0.75 * squash + (t * 6.0 + phase * 3.0).sin() * s * 0.07 * t;
+            (x, y)
+        })
+        .collect();
+    m.stroke(&tail, (s * 0.09).max(2.0));
     // feet, stepping
     let step = (phase * 2.0).sin();
     if !matches!(motion, Motion::Slide(_)) {
-        d.solid_ellipse(cx - size * 0.24, y0 - size * 0.05 - step.max(0.0) * size * 0.1, size * 0.13, size * 0.07, soft);
-        d.solid_ellipse(cx + size * 0.24, y0 - size * 0.05 - (-step).max(0.0) * size * 0.1, size * 0.13, size * 0.07, soft);
+        m.ellipse(cx - s * 0.22, y0 - s * 0.05 - step.max(0.0) * s * 0.09, s * 0.12, s * 0.07, 0.0);
+        m.ellipse(cx + s * 0.22, y0 - s * 0.05 - (-step).max(0.0) * s * 0.09, s * 0.12, s * 0.07, 0.0);
     }
-    // the body
-    d.solid_ellipse(cx, y0 - size * 0.42 * squash, size * 0.5 * stretch, size * 0.42 * squash, ink);
-    // the ears, then the head in front of them
-    let (hx, hy) = (cx + size * 0.08, y0 - size * 0.86 * squash);
-    let ear_drop = if matches!(motion, Motion::Slide(_)) { size * 0.18 } else { 0.0 };
-    for (ex, ey) in [(hx - size * 0.24, hy - size * 0.34 + ear_drop), (hx + size * 0.24, hy - size * 0.32 + ear_drop)] {
-        d.solid_ellipse(ex, ey, size * 0.13, size * 0.21, ink);
+    // the body, pear-shaped: broad haunches, narrower shoulders
+    let body_y = y0 - s * 0.36 * squash;
+    m.ellipse(cx, body_y, s * 0.46 * stretch, s * 0.36 * squash, 0.0);
+    m.ellipse(cx + s * 0.04, body_y - s * 0.24 * squash, s * 0.34 * stretch, s * 0.28 * squash, 0.0);
+    // the head and the two big ears, tipped outward
+    let (hx, hy) = (cx + s * 0.07, y0 - s * 0.84 * squash);
+    let ear_drop = if matches!(motion, Motion::Slide(_)) { s * 0.16 } else { 0.0 };
+    let ears = [(hx - s * 0.22, hy - s * 0.3 + ear_drop, -0.35), (hx + s * 0.24, hy - s * 0.29 + ear_drop, 0.3)];
+    for &(ex, ey, tilt) in &ears {
+        m.ellipse(ex, ey, s * 0.13, s * 0.2, tilt);
     }
-    d.solid_ellipse(hx, hy, size * 0.34, size * 0.27 * squash.max(0.8), ink);
-    // the eye, round and white, with its brow, peeking round the right side
-    let (ex, ey) = (hx + size * 0.24, hy - size * 0.02);
-    d.solid_ellipse(ex, ey, (size * 0.06).max(1.5), (size * 0.08).max(2.0), [250, 250, 250]);
-    d.dot((ex + size * 0.02).round() as i32, ey.round() as i32, [250, 250, 250]);
-    d.line(ex - size * 0.08, ey - size * 0.12, ex + size * 0.05, ey - size * 0.17, ink);
-    // whiskers
-    for k in [-1.0f32, 1.0] {
-        d.line(hx + size * 0.32, hy + size * 0.1, hx + size * 0.55, hy + size * 0.1 + k * size * 0.06, soft);
+    m.ellipse(hx, hy, s * 0.29, s * 0.24 * squash.max(0.85), 0.0);
+    m.draw(d, edge, fill);
+
+    // the inner curve of each ear
+    for &(ex, ey, tilt) in &ears {
+        let (sn, cs) = (tilt as f32).sin_cos();
+        for k in 0..12 {
+            let a = std::f32::consts::PI * (0.6 + k as f32 / 12.0 * 0.8);
+            let (u, v) = (a.cos() * s * 0.07, -a.sin() * s * 0.12);
+            d.dot((ex + u * cs - v * sn).round() as i32, (ey + u * sn + v * cs + s * 0.03).round() as i32, [150, 152, 170]);
+        }
     }
+    // the eye, round and white, peeking round the right of the head, and
+    // the worried brow above it
+    let (ex, ey) = (hx + s * 0.2, hy - s * 0.01);
+    let (erx, ery) = ((s * 0.06).max(1.5), (s * 0.08).max(2.0));
+    for y in (ey - ery).floor() as i32..=(ey + ery).ceil() as i32 {
+        for x in (ex - erx).floor() as i32..=(ex + erx).ceil() as i32 {
+            let (u, v) = ((x as f32 - ex) / erx, (y as f32 - ey) / ery);
+            if u * u + v * v <= 1.0 {
+                d.dot(x, y, [252, 252, 252]);
+            }
+        }
+    }
+    d.undot((ex + erx * 0.4).round() as i32, ey.round() as i32);
+    d.line(ex - s * 0.09, ey - s * 0.11, ex + s * 0.05, ey - s * 0.16, edge);
 }
 
 /// Obstacles in the line look: crisp shapes in a few strong colours, like
@@ -623,6 +646,18 @@ mod tests {
         // the mouse is drawn near the bottom middle, black
         let found = (30..60).any(|y| (40..60).any(|x| c.get(x, y) == Some([20, 20, 24])));
         assert!(found);
+    }
+
+    /// MOUSE_PPM=out.ppm cargo test --release mouse_picture -- --ignored
+    #[test]
+    #[ignore]
+    fn mouse_picture() {
+        let mut d = Dots::new(150, 18);
+        let poses = [(Motion::Run, 0.0, 0.3), (Motion::Run, 0.0, 1.9), (Motion::Jump(0.3), 0.8, 0.0), (Motion::Slide(0.2), 0.0, 0.0)];
+        for (i, (m, lift, ph)) in poses.iter().enumerate() {
+            line_mouse(&mut d, 62.0 + i as f32 * 74.0, 66.0, 40.0, *ph, *m, *lift);
+        }
+        std::fs::write(std::env::var("MOUSE_PPM").unwrap(), d.ppm()).unwrap();
     }
 
     #[test]
