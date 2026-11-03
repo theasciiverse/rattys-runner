@@ -211,6 +211,23 @@ impl Mask {
         }
     }
 
+    /// Onto the half-block canvas: the figure filled with `fill`, its outer
+    /// edge in `edge`, and a lighter `sheen` just inside the top and left
+    /// edges, where the light catches it.
+    pub fn paint(&self, c: &mut Canvas, edge: Rgb, fill: Rgb, sheen: Rgb) {
+        for v in 0..self.h {
+            for u in 0..self.w {
+                if !self.m[(v * self.w + u) as usize] {
+                    continue;
+                }
+                let (x, y) = (self.x0 + u, self.y0 + v);
+                let outside = !self.at(x - 1, y) || !self.at(x + 1, y) || !self.at(x, y - 1) || !self.at(x, y + 1);
+                let lit = !self.at(x - 1, y - 2) || !self.at(x, y - 2);
+                c.set(x, y, if outside { edge } else if lit { sheen } else { fill });
+            }
+        }
+    }
+
     /// Onto `d`: everything under the figure cleared, its edge in `edge`,
     /// a faint texture inside in `fill`.
     pub fn draw(&self, d: &mut Dots, edge: Rgb, fill: Rgb) {

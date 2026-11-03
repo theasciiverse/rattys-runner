@@ -169,9 +169,9 @@ impl View {
         let s = CAM_DEPTH / pz;
         let mx = w / 2.0 + s * (g.x * LANES[2] * ROAD_W - self.cam_x) * p;
         let my = horizon + s * CAM_HEIGHT * p;
-        let size = (h * 0.16).max(8.0);
+        let size = (h * 0.2).max(10.0);
         let blink = g.hurt > 0.0 && ((g.time * 12.0) as i32) % 2 == 0;
-        let (body, rim) = if night { ([20, 20, 24], [96, 96, 120]) } else { ([20, 20, 24], [70, 70, 82]) };
+        let (body, rim) = if night { ([20, 20, 24], [206, 210, 236]) } else { ([20, 20, 24], [214, 216, 226]) };
         if g.phase != Phase::Title && !blink {
             mouse(c, mx, my, size, g.time * g.speed / 900.0, g.motion, g.height(), body, rim);
         }
@@ -568,62 +568,89 @@ fn scenery(c: &mut Canvas, kind: Scenery, x: f32, by: f32, unit: f32, st: &Stret
     }
 }
 
-/// The Xfce mouse from behind, a little to its right: big ears, a round
-/// black body, a long swishing tail, and the white eye with its worried
-/// brow at the side of its head.
+/// The Xfce mouse from behind, a little to its right, as in the logo: a
+/// black silhouette drawn with light lines. The same shapes as the line
+/// look's mouse (`line_mouse`): pear-shaped body, long swishing tail, round
+/// head with two big ears tipped outward, each part outlined so head, ears
+/// and body read apart even a dozen pixels tall; grey inner ears, the white
+/// eye peeking round the right of the head, and the worried brow.
 #[allow(clippy::too_many_arguments)]
 fn mouse(c: &mut Canvas, cx: f32, by: f32, size: f32, phase: f32, motion: Motion, lift: f32, black: Rgb, rim: Rgb) {
     let (squash, stretch) = match motion {
-        Motion::Slide(_) => (0.55, 1.2),
-        Motion::Jump(_) => (1.12, 0.92),
+        Motion::Slide(_) => (0.6, 1.18),
+        Motion::Jump(_) => (1.1, 0.94),
         Motion::Run => (1.0, 1.0),
     };
-    let bob = if matches!(motion, Motion::Run) { (phase * 2.0).sin().abs() * size * 0.06 } else { 0.0 };
+    let bob = if matches!(motion, Motion::Run) { (phase * 2.0).sin().abs() * size * 0.05 } else { 0.0 };
     let y0 = by - lift * size * 1.3 - bob;
+    let s = size;
+    let sheen = mix(black, rim, 0.18);
+    // the light lines: softer the smaller it is drawn, so they shape the
+    // mouse without swallowing it
+    let rim = mix(black, rim, if size < 13.0 { 0.5 } else { 0.72 });
     // the shadow stays on the road
-    c.ellipse(cx, by, size * 0.55 * (1.0 - lift * 0.4), size * 0.12, [8, 9, 11]);
-    // the tail, out to the left and up, swishing
-    for i in 0..(size * 1.6) as i32 {
-        let t = i as f32 / (size * 1.6);
-        let tx = cx - size * 0.2 - t * size * 1.1;
-        let ty = y0 - size * 0.2 - t * size * 0.55 * squash + (t * 7.0 + phase * 3.0).sin() * size * 0.09 * t;
-        c.set(tx as i32, ty as i32 - 1, rim);
-        c.set(tx as i32, ty as i32, black);
-        if t < 0.4 {
-            c.set(tx as i32, ty as i32 + 1, black);
-        }
-    }
-    // feet, stepping
+    c.ellipse(cx, by, s * 0.5 * (1.0 - lift * 0.4), s * 0.1, [8, 9, 11]);
+
+    // the body: tail, feet and the pear of the body, one silhouette
+    let mut body = Mask::new(cx - s * 1.5, y0 - s * 1.6, cx + s * 0.8, y0 + s * 0.1);
+    let tail: Vec<(f32, f32)> = (0..=16)
+        .map(|i| {
+            let t = i as f32 / 16.0;
+            let x = cx - s * 0.25 - t * s * 1.05;
+            let y = y0 - s * 0.12 - t * t * s * 0.75 * squash + (t * 6.0 + phase * 3.0).sin() * s * 0.07 * t;
+            (x, y)
+        })
+        .collect();
+    body.stroke(&tail, (s * 0.24).max(3.0));
     let step = (phase * 2.0).sin();
     if !matches!(motion, Motion::Slide(_)) {
-        c.ellipse(cx - size * 0.24, y0 - size * 0.04 - step.max(0.0) * size * 0.1, size * 0.13, size * 0.07, black);
-        c.ellipse(cx + size * 0.24, y0 - size * 0.04 - (-step).max(0.0) * size * 0.1, size * 0.13, size * 0.07, black);
+        body.ellipse(cx - s * 0.22, y0 - s * 0.05 - step.max(0.0) * s * 0.09, s * 0.14, s * 0.08, 0.0);
+        body.ellipse(cx + s * 0.22, y0 - s * 0.05 - (-step).max(0.0) * s * 0.09, s * 0.14, s * 0.08, 0.0);
     }
-    // the body, a rim of light along its back
-    let (bcx, bcy) = (cx, y0 - size * 0.42 * squash);
-    let (brx, bry) = (size * 0.5 * stretch, size * 0.42 * squash);
-    c.ellipse(bcx - size * 0.02, bcy - size * 0.03, brx, bry, rim);
-    c.ellipse(bcx, bcy, brx, bry, black);
-    // the head, the ears
-    let (hx, hy) = (cx + size * 0.08, y0 - size * 0.86 * squash);
-    let ear_drop = if matches!(motion, Motion::Slide(_)) { size * 0.18 } else { 0.0 };
-    for (ex, ey) in [(hx - size * 0.24, hy - size * 0.34 + ear_drop), (hx + size * 0.24, hy - size * 0.32 + ear_drop)] {
-        c.ellipse(ex - size * 0.02, ey - size * 0.02, size * 0.13, size * 0.21, rim);
-        c.ellipse(ex, ey, size * 0.13, size * 0.21, black);
+    let body_y = y0 - s * 0.36 * squash;
+    body.ellipse(cx, body_y, s * 0.46 * stretch, s * 0.36 * squash, 0.0);
+    body.ellipse(cx + s * 0.04, body_y - s * 0.24 * squash, s * 0.34 * stretch, s * 0.28 * squash, 0.0);
+    body.paint(c, rim, black, sheen);
+
+    // the head and the two big ears over it, outlined on their own so they
+    // stand apart from the body
+    let (hx, hy) = (cx + s * 0.07, y0 - s * 0.84 * squash);
+    let ear_drop = if matches!(motion, Motion::Slide(_)) { s * 0.16 } else { 0.0 };
+    let ears = [(hx - s * 0.23, hy - s * 0.3 + ear_drop, -0.35f32), (hx + s * 0.25, hy - s * 0.29 + ear_drop, 0.3f32)];
+    let mut head = Mask::new(hx - s * 0.6, hy - s * 0.7, hx + s * 0.6, hy + s * 0.4);
+    for &(ex, ey, tilt) in &ears {
+        head.ellipse(ex, ey, s * 0.15, s * 0.21, tilt);
     }
-    c.ellipse(hx - size * 0.02, hy - size * 0.02, size * 0.34, size * 0.27 * squash.max(0.8), rim);
-    c.ellipse(hx, hy, size * 0.34, size * 0.27 * squash.max(0.8), black);
-    // the eye and the brow, peeking round the right side of the head
-    let (ex, ey) = (hx + size * 0.27, hy - size * 0.02);
-    c.ellipse(ex, ey, (size * 0.07).max(1.0), (size * 0.09).max(1.0), [240, 240, 236]);
-    c.set((ex + size * 0.03) as i32, ey as i32, black);
-    for i in 0..(size * 0.16) as i32 {
-        c.set((ex - size * 0.06) as i32 + i, (ey - size * 0.13) as i32 - i / 3, [200, 200, 205]);
+    head.ellipse(hx, hy, s * 0.3, s * 0.25 * squash.max(0.85), 0.0);
+    head.paint(c, rim, black, sheen);
+    // the inner ears, grey, where there is room for them
+    if s >= 12.0 {
+        for &(ex, ey, tilt) in &ears {
+            let mut inner = Mask::new(ex - s * 0.2, ey - s * 0.25, ex + s * 0.2, ey + s * 0.25);
+            inner.ellipse(ex, ey + s * 0.03, s * 0.07, s * 0.12, tilt);
+            inner.paint(c, mix(black, rim, 0.6), mix(black, rim, 0.6), mix(black, rim, 0.6));
+        }
     }
-    // whiskers
-    for k in [-1.0f32, 1.0] {
-        for i in 0..(size * 0.22) as i32 {
-            c.set((hx + size * 0.32) as i32 + i, (hy + size * 0.1 + k * i as f32 * 0.25) as i32, [150, 150, 160]);
+    // the eye, white with its pupil, peeking round the right of the head,
+    // and the worried brow above it
+    let (ex, ey) = (hx + s * 0.12, hy - s * 0.02);
+    if s < 13.0 {
+        // small: one bright pixel is the eye
+        c.set(ex.round() as i32, ey.round() as i32, [250, 250, 248]);
+    } else {
+        let (erx, ery) = ((s * 0.07).max(1.0), (s * 0.09).max(1.0));
+        c.ellipse(ex, ey, erx + 0.5, ery + 0.5, [250, 250, 248]);
+        // the pupil looks ahead, to the right
+        let (px, py) = ((ex + erx * 0.45).round() as i32, ey.round() as i32);
+        c.set(px, py, [10, 10, 12]);
+        if s >= 18.0 {
+            c.set(px, py + 1, [10, 10, 12]);
+        }
+    }
+    if s >= 14.0 {
+        let brow = (s * 0.16).max(2.0) as i32;
+        for i in 0..brow {
+            c.set((ex - s * 0.08).round() as i32 + i, (ey - s * 0.09 - 2.5).round() as i32 - (i * 2) / brow.max(1), rim);
         }
     }
 }
@@ -658,6 +685,32 @@ mod tests {
             line_mouse(&mut d, 62.0 + i as f32 * 74.0, 66.0, 40.0, *ph, *m, *lift);
         }
         std::fs::write(std::env::var("MOUSE_PPM").unwrap(), d.ppm()).unwrap();
+    }
+
+    /// PAINTED_PPM=out.ppm cargo test --release painted_mouse_picture -- --ignored
+    /// The painted mouse at the sizes it is drawn at (10, 16, 22 pixels: 30,
+    /// 45 and 60 rows), in its poses, on the road's grey; a pixel per pixel.
+    #[test]
+    #[ignore]
+    fn painted_mouse_picture() {
+        let (w, h) = (260usize, 110usize);
+        let mut c = Canvas::new(w, h);
+        c.fill([96, 100, 108]);
+        let poses = [(Motion::Run, 0.0, 0.3), (Motion::Run, 0.0, 1.9), (Motion::Jump(0.3), 0.8, 0.0), (Motion::Slide(0.2), 0.0, 0.0)];
+        for (row, size) in [10.0f32, 16.0, 22.0].iter().enumerate() {
+            for (i, (m, lift, ph)) in poses.iter().enumerate() {
+                let x = 30.0 + i as f32 * 60.0;
+                let y = 28.0 + row as f32 * 34.0;
+                mouse(&mut c, x, y, *size, *ph, *m, *lift, [20, 20, 24], [214, 216, 226]);
+            }
+        }
+        let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+        for y in 0..h {
+            for x in 0..w {
+                out.extend_from_slice(&c.get(x as i32, y as i32).unwrap());
+            }
+        }
+        std::fs::write(std::env::var("PAINTED_PPM").unwrap(), out).unwrap();
     }
 
     #[test]

@@ -45,7 +45,15 @@ Ratty's Cube.
   inside, then the inner ear curves and the white eye with its brow
   (`line_mouse`; `MOUSE_PPM=out.ppm cargo test --release mouse_picture --
   --ignored` draws its poses to an image). **Painted**
-  (`--painted`, or V): the filled look of 0.1.0. Both under bars in the
+  (`--painted`, or V): the filled look of 0.1.0, its mouse redrawn in
+  0.2.2 (David: "look over the mouse graphics in half-blocks again"; it
+  was one dark blob) from the line mouse's shapes, as in the Xfce logo: a
+  black silhouette with light lines, body and head outlined apart
+  (`Mask::paint`, with a sheen inside the top edge), grey inner ears from
+  16 pixels, the white eye with its pupil (one pixel when small), lines
+  softer when small; 25% larger than before (`PAINTED_PPM=out.ppm cargo
+  test --release painted_mouse_picture -- --ignored` draws it at 10, 16
+  and 22 pixels). Both under bars in the
   original's style: label and value pairs above, the keys below, thin
   rules between.
 - Score: metres plus 5 per cheese.
