@@ -1,0 +1,383 @@
+//! Drawing the run: the sky and far hills, the road segment by segment
+//! from near to far (each one hides what lies behind it below its top
+//! edge), the roadside and the obstacles from far to near, and the mouse.
+//!
+//! The road follows the classic arcade method (as in Jake Gordon's
+//! write-ups of it): every segment carries a little curve, and summing
+//! them while stepping away from the camera bends the road; heights lift
+//! and drop it.
+
+use crate::canvas::{Canvas, Rgb, mix, shade};
+use crate::game::{Game, Motion, Phase};
+use crate::track::{ItemKind, LANES, ROAD_W, SEG_LEN, STRETCHES, Scenery, Stretch};
+
+const CAM_HEIGHT: f32 = 1000.0;
+/// 1 / tan(half the field of view, 50 degrees)
+const CAM_DEPTH: f32 = 0.84;
+const DRAW: usize = 160;
+
+#[derive(Clone, Copy, Default)]
+struct Proj {
+    x: f32,
+    y: f32,
+    /// pixels per world unit at this distance
+    s: f32,
+    clip: f32,
+    seen: bool,
+}
+
+fn hash(a: i32, b: i32) -> u32 {
+    let mut h = (a as u32).wrapping_mul(0x9e37_79b9) ^ (b as u32).wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^ (h >> 12)
+}
+
+pub struct View {
+    /// the far hills' sideways drift, from the curves run so far
+    sky_offset: f32,
+    /// the camera's sideways place, following the mouse a little behind
+    cam_x: f32,
+}
+
+impl View {
+    pub fn new() -> View {
+        View { sky_offset: 0.0, cam_x: 0.0 }
+    }
+
+    pub fn draw(&mut self, c: &mut Canvas, g: &Game, dt: f32) {
+        let (w, h) = (c.w as f32, c.h as f32);
+        let p = h / 2.0;
+        let horizon = h * 0.36;
+        let player_z = CAM_HEIGHT * CAM_DEPTH;
+        let n = g.track.segs.len();
+        let cam_z = (g.travelled - player_z).rem_euclid(g.track.len());
+        let base = g.track.seg_at(cam_z);
+        let base_pct = (cam_z % SEG_LEN) / SEG_LEN;
+        let pseg = &g.track.segs[g.track.seg_at(cam_z + player_z)];
+        let ppct = ((cam_z + player_z) % SEG_LEN) / SEG_LEN;
+        let player_y = pseg.y1 + (pseg.y2 - pseg.y1) * ppct;
+        let st = &STRETCHES[pseg.stretch];
+        if g.phase == crate::game::Phase::Running {
+            self.sky_offset += pseg.curve * dt * g.speed / 40000.0;
+        }
+        let want = g.x * LANES[2] * ROAD_W * 0.7;
+        self.cam_x += (want - self.cam_x) * (dt * 6.0).min(1.0);
+
+        // the sky, the far hills, and at night the stars
+        for y in 0..horizon.ceil() as i32 + 2 {
+            let k = y as f32 / horizon;
+            c.hline(y, 0.0, w, mix(st.sky.0, st.sky.1, k));
+        }
+        let night = pseg.stretch >= 2;
+        if night {
+            for i in 0..(w as i32 * horizon as i32 / 60) {
+                let hsh = hash(i, 7);
+                let (x, y) = ((hsh % w as u32) as f32 - self.sky_offset * 30.0, (hsh / 7 % horizon.max(1.0) as u32) as f32);
+                c.set(x.rem_euclid(w) as i32, y as i32, [200, 210, 230]);
+            }
+            c.ellipse((w * 0.78 - self.sky_offset * 20.0).rem_euclid(w), horizon * 0.3, h * 0.06, h * 0.06, [235, 235, 210]);
+        }
+        for x in 0..w as i32 {
+            let u = x as f32 / w * 6.0 + self.sky_offset;
+            let hh = (u.sin() * 0.5 + (u * 2.3 + 1.0).sin() * 0.3 + (u * 0.7).sin() * 0.4 + 1.2) * h * 0.06;
+            for y in (horizon - hh) as i32..horizon as i32 + 1 {
+                c.set(x, y, st.hills);
+            }
+        }
+        // ground below the horizon until the road covers it
+        for y in horizon as i32..h as i32 {
+            c.hline(y, 0.0, w, st.ground.0);
+        }
+
+        // the road, near to far
+        let mut proj = vec![Proj::default(); DRAW];
+        let mut maxy = h;
+        let (mut x, mut dx) = (0.0f32, -(g.track.segs[base].curve * base_pct));
+        for i in 0..DRAW {
+            let si = (base + i) % n;
+            let seg = &g.track.segs[si];
+            let s_st = &STRETCHES[seg.stretch];
+            let z1 = (i as f32 - base_pct) * SEG_LEN;
+            let z2 = z1 + SEG_LEN;
+            let project = |z: f32, y: f32, xoff: f32| -> (f32, f32, f32) {
+                let s = CAM_DEPTH / z.max(1.0);
+                (w / 2.0 + s * (xoff - self.cam_x) * p, horizon - s * (y - player_y - CAM_HEIGHT) * p, s)
+            };
+            let (x1, y1, s1) = project(z1, seg.y1, x);
+            let (x2, y2, s2) = project(z2, seg.y2, x + dx);
+            x += dx;
+            dx += seg.curve;
+            proj[i] = Proj { x: x1, y: y1, s: s1, clip: maxy, seen: false };
+            if z1 <= CAM_DEPTH * 10.0 || y2 >= y1 || y2 >= maxy {
+                continue;
+            }
+            proj[i].seen = true;
+            let fog = ((i as f32 / (DRAW as f32 * s_st.sight)).powf(1.6)).min(1.0);
+            let alt = (si / 3) % 2 == 0;
+            let f = |col: Rgb| mix(col, s_st.fog, fog);
+            let (g1, rd, rb) = if alt { (s_st.ground.0, s_st.road.0, s_st.rumble.0) } else { (s_st.ground.1, s_st.road.1, s_st.rumble.1) };
+            let (rw1, rw2) = (ROAD_W * s1 * p, ROAD_W * s2 * p);
+            c.clip_y = maxy;
+            c.rect(0.0, y2, w, y1, f(g1));
+            c.trapezoid(x1, y1, rw1 * 1.12, x2, y2, rw2 * 1.12, f(rb));
+            c.trapezoid(x1, y1, rw1, x2, y2, rw2, f(rd));
+            if alt {
+                for b in [-1.0 / 3.0, 1.0 / 3.0] {
+                    c.trapezoid(x1 + rw1 * b, y1, rw1 * 0.02 + 0.3, x2 + rw2 * b, y2, rw2 * 0.02 + 0.3, f(s_st.lane));
+                }
+            }
+            maxy = y2;
+        }
+
+        // roadside things and obstacles, far to near
+        for i in (1..DRAW).rev() {
+            let pr = proj[i];
+            if !pr.seen && pr.y > h {
+                continue;
+            }
+            let si = (base + i) % n;
+            let seg = &g.track.segs[si];
+            let s_st = &STRETCHES[seg.stretch];
+            let fog = ((i as f32 / (DRAW as f32 * s_st.sight)).powf(1.6)).min(1.0);
+            c.clip_y = pr.clip;
+            let unit = pr.s * p;
+            for &(kind, off) in &seg.scenery {
+                scenery(c, kind, pr.x + off * ROAD_W * unit, pr.y, unit, s_st, fog, si as i32);
+            }
+            for it in &seg.items {
+                if it.done && it.kind == ItemKind::Cheese {
+                    continue;
+                }
+                item(c, it.kind, pr.x + LANES[it.lane] * ROAD_W * unit, pr.y, unit, s_st, fog, g.time + si as f32);
+            }
+        }
+        c.clip_y = f32::MAX;
+
+        // the mouse
+        let pz = player_z;
+        let s = CAM_DEPTH / pz;
+        let mx = w / 2.0 + s * (g.x * LANES[2] * ROAD_W - self.cam_x) * p;
+        let my = horizon + s * CAM_HEIGHT * p;
+        let size = (h * 0.16).max(8.0);
+        let blink = g.hurt > 0.0 && ((g.time * 12.0) as i32) % 2 == 0;
+        if g.phase != Phase::Title && !blink {
+            mouse(c, mx, my, size, g.time * g.speed / 900.0, g.motion, g.height(), night);
+        }
+        if g.phase == Phase::Title {
+            mouse(c, w / 2.0, my, size, g.time * 3.0, Motion::Run, 0.0, night);
+        }
+    }
+}
+
+fn item(c: &mut Canvas, kind: ItemKind, x: f32, by: f32, unit: f32, st: &Stretch, fog: f32, t: f32) {
+    let lane_w = ROAD_W * 0.55 * unit;
+    let f = |col: Rgb| mix(col, st.fog, fog);
+    let palette = |which: &str| -> (Rgb, Rgb) {
+        match which {
+            "log" => ([120, 80, 44], [168, 120, 70]),
+            "branch" => ([96, 64, 36], [70, 130, 60]),
+            "puddle" => ([70, 120, 190], [150, 190, 230]),
+            "mousetrap" => ([200, 160, 100], [200, 200, 210]),
+            "rolling pin" => ([210, 170, 120], [150, 110, 70]),
+            "sink" => ([150, 160, 170], [60, 66, 72]),
+            "crate" => ([150, 110, 60], [100, 70, 40]),
+            "barrier" => ([230, 60, 50], [240, 240, 240]),
+            "pothole" => ([16, 16, 20], [40, 40, 46]),
+            "pipe" => ([120, 140, 130], [80, 96, 90]),
+            "overhead pipe" => ([140, 160, 150], [90, 110, 104]),
+            _ => ([40, 70, 80], [90, 150, 160]),
+        }
+    };
+    match kind {
+        ItemKind::Cheese => {
+            let bob = (t * 4.0).sin() * unit * 40.0;
+            let (cw, ch) = (lane_w * 0.32, lane_w * 0.26);
+            let top = by - unit * 260.0 + bob;
+            for row in 0..ch.ceil() as i32 {
+                let k = row as f32 / ch.max(1.0);
+                c.hline((top + row as f32) as i32, x - cw * (0.2 + 0.8 * k), x + cw * 0.6, f([250, 200, 40]));
+            }
+            c.rect(x + cw * 0.3, top + ch * 0.3, x + cw * 0.6, top + ch, f([220, 160, 20]));
+            if ch > 4.0 {
+                c.ellipse(x - cw * 0.1, top + ch * 0.6, ch * 0.12, ch * 0.12, f([200, 150, 20]));
+            }
+        }
+        ItemKind::Low => {
+            let (a, b) = palette(st.low);
+            let hh = lane_w * 0.42;
+            c.rect(x - lane_w * 0.85, by - hh, x + lane_w * 0.85, by, f(a));
+            c.rect(x - lane_w * 0.85, by - hh, x + lane_w * 0.85, by - hh * 0.7, f(b));
+            if st.low == "mousetrap" {
+                c.rect(x - lane_w * 0.7, by - hh * 1.6, x + lane_w * 0.7, by - hh * 1.4, f([210, 210, 220]));
+            }
+        }
+        ItemKind::High => {
+            let (a, b) = palette(st.high);
+            let (top, bar) = (by - lane_w * 1.25, lane_w * 0.28);
+            let post = lane_w * 0.08 + 0.4;
+            c.rect(x - lane_w * 0.9 - post, top, x - lane_w * 0.9 + post, by, f(b));
+            c.rect(x + lane_w * 0.9 - post, top, x + lane_w * 0.9 + post, by, f(b));
+            c.rect(x - lane_w * 0.95, top, x + lane_w * 0.95, top + bar, f(a));
+            if st.high == "barrier" {
+                let stripes = (lane_w / 3.0).max(1.0) as i32;
+                for i in 0..stripes {
+                    let sx = x - lane_w * 0.95 + i as f32 * lane_w * 1.9 / stripes as f32;
+                    if i % 2 == 0 {
+                        c.rect(sx, top, sx + lane_w * 1.9 / stripes as f32, top + bar, f(b));
+                    }
+                }
+            }
+        }
+        ItemKind::Gap => {
+            let (a, b) = palette(st.gap);
+            c.ellipse(x, by - lane_w * 0.08, lane_w * 0.95, lane_w * 0.22 + 0.5, f(a));
+            c.ellipse(x - lane_w * 0.2, by - lane_w * 0.1, lane_w * 0.4, lane_w * 0.07 + 0.3, f(b));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scenery(c: &mut Canvas, kind: Scenery, x: f32, by: f32, unit: f32, st: &Stretch, fog: f32, seed: i32) {
+    let f = |col: Rgb| mix(col, st.fog, fog);
+    let u = unit;
+    match kind {
+        Scenery::Tree => {
+            c.rect(x - u * 70.0, by - u * 700.0, x + u * 70.0, by, f([110, 74, 40]));
+            let green = if st.name == "The Night Lane" { [24, 60, 40] } else { [52, 130, 60] };
+            c.ellipse(x, by - u * 1000.0, u * 420.0, u * 480.0, f(green));
+            c.ellipse(x - u * 120.0, by - u * 1150.0, u * 200.0, u * 200.0, f(shade(green, 1.25)));
+        }
+        Scenery::Flower => {
+            c.rect(x - u * 10.0, by - u * 160.0, x + u * 10.0, by, f([60, 130, 50]));
+            let col = [[230, 80, 120], [250, 220, 60], [240, 240, 255]][(hash(seed, 3) % 3) as usize];
+            c.ellipse(x, by - u * 180.0, u * 60.0, u * 50.0, f(col));
+        }
+        Scenery::Mushroom => {
+            c.rect(x - u * 50.0, by - u * 200.0, x + u * 50.0, by, f([235, 225, 205]));
+            c.ellipse(x, by - u * 220.0, u * 160.0, u * 90.0, f([210, 50, 50]));
+            c.ellipse(x - u * 50.0, by - u * 250.0, u * 25.0, u * 20.0, f([245, 240, 230]));
+        }
+        Scenery::Jar => {
+            c.rect(x - u * 260.0, by - u * 900.0, x + u * 260.0, by, f([200, 220, 225]));
+            c.rect(x - u * 230.0, by - u * 700.0, x + u * 230.0, by - u * 60.0, f([214, 120, 60]));
+            c.rect(x - u * 280.0, by - u * 1000.0, x + u * 280.0, by - u * 900.0, f([180, 60, 50]));
+        }
+        Scenery::Cup => {
+            c.rect(x - u * 220.0, by - u * 520.0, x + u * 220.0, by, f([90, 150, 200]));
+            c.ellipse(x + u * 280.0, by - u * 280.0, u * 90.0, u * 130.0, f([90, 150, 200]));
+            c.ellipse(x + u * 280.0, by - u * 280.0, u * 40.0, u * 70.0, f(st.ground.0));
+        }
+        Scenery::Lamp => {
+            c.rect(x - u * 30.0, by - u * 1300.0, x + u * 30.0, by, f([60, 60, 70]));
+            // the glow around the light, laid over what is there
+            let (gx, gy, r) = (x, by - u * 1300.0, u * 400.0);
+            for yy in (gy - r) as i32..(gy + r) as i32 {
+                for xx in (gx - r) as i32..(gx + r) as i32 {
+                    let d = ((xx as f32 - gx).powi(2) + (yy as f32 - gy).powi(2)).sqrt() / r.max(1.0);
+                    if d < 1.0 {
+                        c.tint(xx, yy, [255, 210, 120], (1.0 - d) * 0.6 * (1.0 - fog));
+                    }
+                }
+            }
+            c.ellipse(x, by - u * 1300.0, u * 70.0, u * 70.0, f([255, 230, 160]));
+        }
+        Scenery::House => {
+            c.rect(x - u * 600.0, by - u * 700.0, x + u * 600.0, by, f([60, 54, 70]));
+            for row in 0..(u * 400.0) as i32 {
+                let k = row as f32 / (u * 400.0).max(1.0);
+                c.hline((by - u * 1100.0) as i32 + row, x - u * 650.0 * k, x + u * 650.0 * k, f([90, 40, 40]));
+            }
+            if hash(seed, 9) % 2 == 0 {
+                c.rect(x - u * 200.0, by - u * 500.0, x + u * 50.0, by - u * 300.0, f([250, 210, 110]));
+            }
+        }
+        Scenery::Pillar => {
+            c.rect(x - u * 160.0, by - u * 2200.0, x + u * 160.0, by, f([70, 84, 90]));
+            c.rect(x - u * 200.0, by - u * 2200.0, x + u * 200.0, by - u * 2050.0, f([90, 106, 112]));
+            c.ellipse(x, by - u * 1700.0, u * 50.0, u * 50.0, f([140, 230, 240]));
+        }
+    }
+}
+
+/// The Xfce mouse from behind, a little to its right: big ears, a round
+/// black body, a long swishing tail, and the white eye with its worried
+/// brow at the side of its head.
+#[allow(clippy::too_many_arguments)]
+fn mouse(c: &mut Canvas, cx: f32, by: f32, size: f32, phase: f32, motion: Motion, lift: f32, night: bool) {
+    let black: Rgb = [20, 20, 24];
+    let rim: Rgb = if night { [96, 96, 120] } else { [70, 70, 82] };
+    let (squash, stretch) = match motion {
+        Motion::Slide(_) => (0.55, 1.2),
+        Motion::Jump(_) => (1.12, 0.92),
+        Motion::Run => (1.0, 1.0),
+    };
+    let bob = if matches!(motion, Motion::Run) { (phase * 2.0).sin().abs() * size * 0.06 } else { 0.0 };
+    let y0 = by - lift * size * 1.3 - bob;
+    // the shadow stays on the road
+    c.ellipse(cx, by, size * 0.55 * (1.0 - lift * 0.4), size * 0.12, [10, 10, 12]);
+    // the tail, out to the left and up, swishing
+    for i in 0..(size * 1.6) as i32 {
+        let t = i as f32 / (size * 1.6);
+        let tx = cx - size * 0.2 - t * size * 1.1;
+        let ty = y0 - size * 0.2 - t * size * 0.55 * squash + (t * 7.0 + phase * 3.0).sin() * size * 0.09 * t;
+        c.set(tx as i32, ty as i32, black);
+        if t < 0.4 {
+            c.set(tx as i32, ty as i32 + 1, black);
+        }
+    }
+    // feet, stepping
+    let step = (phase * 2.0).sin();
+    if !matches!(motion, Motion::Slide(_)) {
+        c.ellipse(cx - size * 0.24, y0 - size * 0.04 - step.max(0.0) * size * 0.1, size * 0.13, size * 0.07, black);
+        c.ellipse(cx + size * 0.24, y0 - size * 0.04 - (-step).max(0.0) * size * 0.1, size * 0.13, size * 0.07, black);
+    }
+    // the body, a rim of light along its back
+    let (bcx, bcy) = (cx, y0 - size * 0.42 * squash);
+    let (brx, bry) = (size * 0.5 * stretch, size * 0.42 * squash);
+    c.ellipse(bcx - size * 0.02, bcy - size * 0.03, brx, bry, rim);
+    c.ellipse(bcx, bcy, brx, bry, black);
+    // the head, the ears
+    let (hx, hy) = (cx + size * 0.08, y0 - size * 0.86 * squash);
+    let ear_drop = if matches!(motion, Motion::Slide(_)) { size * 0.18 } else { 0.0 };
+    for (ex, ey) in [(hx - size * 0.24, hy - size * 0.34 + ear_drop), (hx + size * 0.24, hy - size * 0.32 + ear_drop)] {
+        c.ellipse(ex - size * 0.02, ey - size * 0.02, size * 0.13, size * 0.21, rim);
+        c.ellipse(ex, ey, size * 0.13, size * 0.21, black);
+    }
+    c.ellipse(hx - size * 0.02, hy - size * 0.02, size * 0.34, size * 0.27 * squash.max(0.8), rim);
+    c.ellipse(hx, hy, size * 0.34, size * 0.27 * squash.max(0.8), black);
+    // the eye and the brow, peeking round the right side of the head
+    let (ex, ey) = (hx + size * 0.27, hy - size * 0.02);
+    c.ellipse(ex, ey, (size * 0.07).max(1.0), (size * 0.09).max(1.0), [240, 240, 236]);
+    c.set((ex + size * 0.03) as i32, ey as i32, black);
+    for i in 0..(size * 0.16) as i32 {
+        c.set((ex - size * 0.06) as i32 + i, (ey - size * 0.13) as i32 - i / 3, [200, 200, 205]);
+    }
+    // whiskers
+    for k in [-1.0f32, 1.0] {
+        for i in 0..(size * 0.22) as i32 {
+            c.set((hx + size * 0.32) as i32 + i, (hy + size * 0.1 + k * i as f32 * 0.25) as i32, [150, 150, 160]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::Audio;
+
+    #[test]
+    fn draws_every_stretch_without_trouble() {
+        let mut g = Game::new(3, Audio::silent());
+        g.start();
+        let mut v = View::new();
+        let mut c = Canvas::new(100, 60);
+        for k in 0..4 {
+            g.travelled = (k as f32 * 420.0 + 50.0) * SEG_LEN;
+            v.draw(&mut c, &g, 1.0 / 30.0);
+        }
+        // the mouse is drawn near the bottom middle, black
+        let found = (30..60).any(|y| (40..60).any(|x| c.get(x, y) == Some([20, 20, 24])));
+        assert!(found);
+    }
+}
